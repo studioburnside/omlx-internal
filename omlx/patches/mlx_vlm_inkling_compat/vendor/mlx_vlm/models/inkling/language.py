@@ -435,16 +435,14 @@ class InklingAttention(nn.Module):
 
         if kv is not None:
             k, v = kv.update_and_fetch(k, v)
-            # PROTOTYPE #2454 (flag-gated upstream of here): composite-TQ
-            # members return quantized state proxies, but this attention
-            # slices K/V and builds banded masks on raw arrays before a
-            # cache-blind SDPA call (cache=None below), so no wrapper can
-            # intercept. Dequantize at the fetch boundary — same cost
-            # class as the generic TQ VLM dequant fallback.
-            if hasattr(k, "_state"):
-                k, v = kv.dequantize()
-                k = k.astype(q.dtype)
-                v = v.astype(q.dtype)
+        # PROTOTYPE #2454: composite-TQ members return quantized state
+        # proxies from update_and_fetch. The base scaled_dot_product_attention
+        # already dispatches TurboQuant caches to fused quantized kernels —
+        # it only needs the cache handle, which this call path drops
+        # (cache=None below). Detect proxies once; downstream: no raw
+        # slicing, and pass the member cache through so the canonical
+        # dispatch fires. Flag-off behavior is byte-identical.
+        _tq_kv = hasattr(k, "_state")
         S = k.shape[2]
         # OMLX: buffer-coordinate query offset. Upstream read ``kv.offset``,
         # which is a per-sequence ARRAY on a merged BatchKVCache (batched
@@ -461,7 +459,14 @@ class InklingAttention(nn.Module):
         # cut; log-tau never applies here (log_floor is None on sliding
         # layers), and the padding bounds below shift with ``cut``.
         cut = 0
-        if _SLIDING_WINDOW_SLICE and self.sliding > 0 and S > self.sliding + L - 1:
+        if (
+            _SLIDING_WINDOW_SLICE
+            and not _tq_kv  # PROTOTYPE #2454: quantized states cannot be
+            # array-sliced; the banded mask already enforces the window,
+            # at O(S) instead of O(window) compute on sliding layers.
+            and self.sliding > 0
+            and S > self.sliding + L - 1
+        ):
             cut = S - (self.sliding + L - 1)
             k = k[:, :, cut:, :]
             v = v[:, :, cut:, :]
@@ -509,7 +514,15 @@ class InklingAttention(nn.Module):
             mask = mx.where(mask > -1e29, mask * tau, mask)
 
         out = scaled_dot_product_attention(
-            q, k, v, cache=None, scale=self.scale, mask=mask
+            q,
+            k,
+            v,
+            # PROTOTYPE #2454: hand the member cache to the base dispatch
+            # so quantized states route to the fused TQ kernels; None
+            # preserves the original raw-SDPA path exactly.
+            cache=kv if _tq_kv else None,
+            scale=self.scale,
+            mask=mask,
         )
         out = out.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.o_proj(out)
