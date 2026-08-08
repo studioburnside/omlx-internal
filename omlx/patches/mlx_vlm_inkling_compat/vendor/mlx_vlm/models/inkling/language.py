@@ -435,6 +435,16 @@ class InklingAttention(nn.Module):
 
         if kv is not None:
             k, v = kv.update_and_fetch(k, v)
+            # PROTOTYPE #2454 (flag-gated upstream of here): composite-TQ
+            # members return quantized state proxies, but this attention
+            # slices K/V and builds banded masks on raw arrays before a
+            # cache-blind SDPA call (cache=None below), so no wrapper can
+            # intercept. Dequantize at the fetch boundary — same cost
+            # class as the generic TQ VLM dequant fallback.
+            if hasattr(k, "_state"):
+                k, v = kv.dequantize()
+                k = k.astype(q.dtype)
+                v = v.astype(q.dtype)
         S = k.shape[2]
         # OMLX: buffer-coordinate query offset. Upstream read ``kv.offset``,
         # which is a per-sequence ARRAY on a merged BatchKVCache (batched
