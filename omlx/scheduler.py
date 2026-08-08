@@ -2956,6 +2956,23 @@ class Scheduler:
                 # composite layers that contain a convertible KVCache
                 # (e.g. inkling's CacheList(KVCache, ArraysCache)).
                 if any(type(inner) is KVCache for inner in c.caches):
+                    # PROTOTYPE (issue #2454, flag-gated): allow TQ conversion
+                    # of KVCache members inside composite CacheList layers.
+                    # The store/restore corruption path is sidestepped, not
+                    # solved: prefix/SSD STORE is refused for composite-TQ
+                    # sessions (see prefix_cache.store guards), so the
+                    # flattened-NamedTuple restore bug can never trigger.
+                    # Cost: no cache persistence for these sessions.
+                    import os as _os
+                    if _os.environ.get("OMLX_TQ_COMPOSITE") == "1":
+                        if not getattr(self, "_tq_composite_flag_logged", False):
+                            self._tq_composite_flag_logged = True
+                            logger.info(
+                                "TurboQuant COMPOSITE prototype ENABLED: "
+                                "CacheList KV members will be quantized; "
+                                "prefix/SSD store disabled for these sessions"
+                            )
+                        return all(_ok(inner) for inner in c.caches)
                     if not getattr(self, "_tq_cachelist_guard_logged", False):
                         self._tq_cachelist_guard_logged = True
                         logger.info(

@@ -552,6 +552,21 @@ class BlockAwarePrefixCache(CacheManager):
         Returns:
             BlockTable for the stored cache, or None on failure
         """
+        # PROTOTYPE guard (issue #2454): composite CacheList layers holding
+        # TurboQuant members have no valid serialization -- member NamedTuple
+        # state flattens on store and restores corrupt. Refuse to store such
+        # sessions (they run cache-cold across restarts). Top-level TQ caches
+        # remain fully supported.
+        try:
+            from mlx_lm.models.cache import CacheList as _CL
+            from mlx_vlm.turboquant import TurboQuantKVCache as _TQ
+            _seq = cache if isinstance(cache, (list, tuple)) else []
+            for _c in _seq:
+                if isinstance(_c, _CL) and any(isinstance(_i, _TQ) for _i in _c.caches):
+                    logger.debug("prefix store skipped: composite TQ cache present")
+                    return False
+        except Exception:
+            pass
         if not tokens:
             return None
 
@@ -1020,6 +1035,21 @@ class BlockAwarePrefixCache(CacheManager):
         SSD-backed configurations use write-through so the hot tier is never
         the only durable copy.
         """
+        # PROTOTYPE guard (issue #2454): composite CacheList layers holding
+        # TurboQuant members have no valid serialization -- member NamedTuple
+        # state flattens on store and restores corrupt. Refuse to store such
+        # sessions (they run cache-cold across restarts). Top-level TQ caches
+        # remain fully supported.
+        try:
+            from mlx_lm.models.cache import CacheList as _CL
+            from mlx_vlm.turboquant import TurboQuantKVCache as _TQ
+            _seq = cache if isinstance(cache, (list, tuple)) else []
+            for _c in _seq:
+                if isinstance(_c, _CL) and any(isinstance(_i, _TQ) for _i in _c.caches):
+                    logger.debug("prefix store skipped: composite TQ cache present")
+                    return False
+        except Exception:
+            pass
         if not tokens or self.paged_ssd_cache is None:
             return None
 
