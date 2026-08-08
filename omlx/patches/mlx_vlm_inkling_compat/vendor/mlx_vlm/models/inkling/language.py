@@ -513,6 +513,17 @@ class InklingAttention(nn.Module):
             q = q * tau
             mask = mx.where(mask > -1e29, mask * tau, mask)
 
+        # PROTOTYPE #2454: the fused TQ decode kernel views scores as
+        # (B, n_kv, repeat, L, S); inkling's banded mask is per-Q-head
+        # (B, n_heads, L, S) and cannot broadcast. Group it to match on
+        # decode steps (GQA maps q head i -> kv head i//repeat, matching
+        # this reshape). Prefill keeps 4D — its fused path folds queries
+        # differently and falls back to the dequant path, which needs the
+        # standard mask shape.
+        if _tq_kv and L == 1 and mask is not None and mask.ndim == 4:
+            mb, mh, ml, ms = mask.shape
+            if mh == self.n_heads and self.n_heads != self.n_kv:
+                mask = mask.reshape(mb, self.n_kv, mh // self.n_kv, ml, ms)
         out = scaled_dot_product_attention(
             q,
             k,
